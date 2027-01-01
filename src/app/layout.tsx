@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Kas RT — Sistem Keuangan & Informasi Lingkungan",
+  title: "Alamat Aplikasi Dipindahkan — Kas RT",
   description:
-    "Aplikasi pencatatan kas keuangan RT, iuran bulanan warga, laporan keuangan, dan informasi kegiatan RT.",
+    "Aplikasi Kas RT telah dipindahkan ke alamat baru: https://kas-rt-multi.vercel.app/",
 };
 
 export default function RootLayout({
