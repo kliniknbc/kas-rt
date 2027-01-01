@@ -1,9 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import * as XLSX from "xlsx";
 import {
   Check,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
   Grid3X3,
   ListChecks,
   Pencil,
@@ -15,7 +18,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { formatDateID, formatRupiah, getTodayISO } from "@/lib/format";
+import { csvEscape, formatDateID, formatRupiah, getTodayISO } from "@/lib/format";
 import {
   MONTH_NAMES,
   type DuesPayment,
@@ -299,6 +302,178 @@ export default function WargaIuranPage() {
       ? Math.round((duesSummary.paidCount / duesSummary.totalResidents) * 100)
       : 0;
 
+  function handleExportCSV() {
+    if (activeTab === "warga") {
+      if (residents.length === 0) return;
+      const headers = [
+        "No",
+        "Blok / Rumah",
+        "Kepala Keluarga",
+        "No. KK",
+        "No. HP",
+        "Iuran Bulanan (Rp)",
+        "Status",
+        "Catatan",
+      ];
+      const lines = [
+        headers.map(csvEscape).join(","),
+        ...residents.map((r, idx) =>
+          [
+            idx + 1,
+            r.block_house,
+            r.head_of_family,
+            r.kk_number || "-",
+            r.phone || "-",
+            r.monthly_fee,
+            r.status,
+            r.notes || "",
+          ]
+            .map(csvEscape)
+            .join(",")
+        ),
+      ];
+      const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+        type: "text/csv;charset=utf-8;",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Data-Warga-RT-${getTodayISO()}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
+    if (duesRows.length === 0) return;
+    const headers = [
+      "No",
+      "Blok / Rumah",
+      "Kepala Keluarga",
+      ...MONTH_NAMES,
+      "Total Lunas (Rp)",
+    ];
+    const lines = [
+      headers.map(csvEscape).join(","),
+      ...duesRows.map((row, idx) => {
+        let totalPaid = 0;
+        const mCols = MONTH_NAMES.map((_, i) => {
+          const cell = row.months[i + 1];
+          if (cell?.status === "lunas") {
+            totalPaid += cell.amount;
+            return cell.amount;
+          }
+          return 0;
+        });
+        return [
+          idx + 1,
+          row.resident.block_house,
+          row.resident.head_of_family,
+          ...mCols,
+          totalPaid,
+        ]
+          .map(csvEscape)
+          .join(",");
+      }),
+    ];
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Rekap-Iuran-Warga-${year}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleExportExcel() {
+    if (residents.length === 0 && duesRows.length === 0) return;
+    const wb = XLSX.utils.book_new();
+
+    // Sheet 1: Daftar Warga
+    const residentSheetRows = [
+      [
+        "No",
+        "Blok / Rumah",
+        "Kepala Keluarga",
+        "No. KK",
+        "No. HP",
+        "Iuran Bulanan (Rp)",
+        "Status",
+        "Catatan",
+      ],
+      ...residents.map((r, idx) => [
+        idx + 1,
+        r.block_house,
+        r.head_of_family,
+        r.kk_number || "-",
+        r.phone || "-",
+        r.monthly_fee,
+        r.status === "aktif" ? "Aktif" : "Nonaktif",
+        r.notes || "",
+      ]),
+    ];
+    const wsResidents = XLSX.utils.aoa_to_sheet(residentSheetRows);
+    wsResidents["!cols"] = [
+      { wch: 5 },
+      { wch: 16 },
+      { wch: 24 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 10 },
+      { wch: 30 },
+    ];
+
+    // Sheet 2: Rekap Iuran 12 Bulan
+    const monthlyTotals = Array(12).fill(0) as number[];
+    let grandTotal = 0;
+    const duesMatrixRows = [
+      [`REKAP IURAN BULANAN WARGA TAHUN ${year}`],
+      [],
+      ["No", "Blok / Rumah", "Kepala Keluarga", ...MONTH_NAMES, "Total (Rp)"],
+      ...duesRows.map((row, idx) => {
+        let rowTotal = 0;
+        const mCols = MONTH_NAMES.map((_, i) => {
+          const cell = row.months[i + 1];
+          if (cell?.status === "lunas") {
+            monthlyTotals[i] += cell.amount;
+            rowTotal += cell.amount;
+            return cell.amount;
+          }
+          return 0;
+        });
+        grandTotal += rowTotal;
+        return [
+          idx + 1,
+          row.resident.block_house,
+          row.resident.head_of_family,
+          ...mCols,
+          rowTotal,
+        ];
+      }),
+      ["", "", "TOTAL", ...monthlyTotals, grandTotal],
+    ];
+    const wsDues = XLSX.utils.aoa_to_sheet(duesMatrixRows);
+    wsDues["!cols"] = [
+      { wch: 5 },
+      { wch: 16 },
+      { wch: 24 },
+      ...MONTH_NAMES.map(() => ({ wch: 12 })),
+      { wch: 16 },
+    ];
+
+    if (activeTab === "warga") {
+      XLSX.utils.book_append_sheet(wb, wsResidents, "Daftar Warga");
+      XLSX.utils.book_append_sheet(wb, wsDues, `Rekap Iuran ${year}`);
+      XLSX.writeFile(wb, `Data-Warga-RT-${getTodayISO()}.xlsx`);
+    } else {
+      XLSX.utils.book_append_sheet(wb, wsDues, `Rekap Iuran ${year}`);
+      XLSX.utils.book_append_sheet(wb, wsResidents, "Daftar Warga");
+      XLSX.writeFile(wb, `Rekap-Iuran-Warga-${year}.xlsx`);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -311,15 +486,35 @@ export default function WargaIuranPage() {
             Pantau status pembayaran iuran warga (otomatis tercatat ke Kas RT) dan kelola daftar KK
           </p>
         </div>
-        {canManage && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={openAddResident}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-emerald-700 transition self-start cursor-pointer"
+            onClick={handleExportExcel}
+            disabled={residents.length === 0 && duesRows.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-100 transition disabled:opacity-50 cursor-pointer"
+            title="Download Excel (.xlsx) berisi Daftar Warga dan Rekap Iuran 12 Bulan"
           >
-            <UserPlus className="h-4 w-4" />
-            Tambah Warga
+            <FileSpreadsheet className="h-4 w-4" />
+            Export Excel
           </button>
-        )}
+          <button
+            onClick={handleExportCSV}
+            disabled={activeTab === "warga" ? residents.length === 0 : duesRows.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition disabled:opacity-50 cursor-pointer"
+            title="Download CSV (.csv)"
+          >
+            <Download className="h-4 w-4" />
+            CSV
+          </button>
+          {canManage && (
+            <button
+              onClick={openAddResident}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-emerald-700 transition cursor-pointer"
+            >
+              <UserPlus className="h-4 w-4" />
+              Tambah Warga
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Tabs */}

@@ -1,10 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import * as XLSX from "xlsx";
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Download,
   Eye,
+  FileSpreadsheet,
   Pencil,
   Plus,
   Search,
@@ -12,7 +15,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import { formatDateID, formatRupiah, getTodayISO } from "@/lib/format";
+import { csvEscape, formatDateID, formatRupiah, getTodayISO } from "@/lib/format";
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
@@ -201,6 +204,181 @@ export default function TransaksiPage() {
     now.getFullYear() - 2,
   ];
 
+  function getExportSlug() {
+    const parts = ["Kas-RT"];
+    if (filterType === "masuk") parts.push("Masuk");
+    else if (filterType === "keluar") parts.push("Keluar");
+    else parts.push("Masuk-Keluar");
+    if (filterYear) {
+      parts.push(
+        filterMonth
+          ? `${filterYear}-${String(Number(filterMonth)).padStart(2, "0")}`
+          : filterYear
+      );
+    } else {
+      parts.push(getTodayISO());
+    }
+    return parts.join("-");
+  }
+
+  function handleExportCSV() {
+    if (transactions.length === 0) return;
+    const headers = [
+      "No",
+      "Tanggal",
+      "No. Bukti",
+      "Jenis",
+      "Kategori",
+      "Keterangan",
+      "Warga",
+      "Kegiatan",
+      "Metode",
+      "Kas Masuk (Rp)",
+      "Kas Keluar (Rp)",
+    ];
+    const rows = transactions.map((tx, idx) =>
+      [
+        idx + 1,
+        tx.date.slice(0, 10),
+        tx.reference_no || "-",
+        tx.type === "masuk" ? "Kas Masuk" : "Kas Keluar",
+        tx.category,
+        tx.description,
+        tx.resident_name ? `${tx.resident_name} (${tx.resident_block ?? ""})` : "-",
+        tx.event_title || "-",
+        tx.payment_method.toUpperCase(),
+        tx.type === "masuk" ? tx.amount : 0,
+        tx.type === "keluar" ? tx.amount : 0,
+      ]
+        .map(csvEscape)
+        .join(",")
+    );
+    const lines = [
+      `Data Kas Masuk & Keluar`,
+      `Total Kas Masuk,${summary.totalIncome}`,
+      `Total Kas Keluar,${summary.totalExpense}`,
+      `Selisih (Netto),${summary.net}`,
+      `Saldo Kas Real-Time,${summary.currentBalance}`,
+      "",
+      headers.map(csvEscape).join(","),
+      ...rows,
+    ];
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${getExportSlug()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleExportExcel() {
+    if (transactions.length === 0) return;
+    const wb = XLSX.utils.book_new();
+
+    const periodText = filterYear
+      ? filterMonth
+        ? `${MONTH_NAMES[Number(filterMonth) - 1]} ${filterYear}`
+        : `Tahun ${filterYear}`
+      : "Semua Periode";
+
+    // Sheet 1: Ringkasan
+    const wsSummary = XLSX.utils.aoa_to_sheet([
+      ["REKAP KAS MASUK & KELUAR"],
+      [`Periode: ${periodText}`],
+      [`Diekspor pada: ${getTodayISO()}`],
+      [],
+      ["Keterangan", "Nominal (Rp)"],
+      ["Total Kas Masuk (Sesuai Filter)", summary.totalIncome],
+      ["Total Kas Keluar (Sesuai Filter)", summary.totalExpense],
+      ["Selisih (Masuk - Keluar)", summary.net],
+      ["Saldo Kas Real-Time", summary.currentBalance],
+    ]);
+    wsSummary["!cols"] = [{ wch: 36 }, { wch: 20 }];
+    XLSX.utils.book_append_sheet(wb, wsSummary, "Ringkasan");
+
+    const buildTxRows = (list: Transaction[]) => [
+      [
+        "No",
+        "Tanggal",
+        "No. Bukti",
+        "Jenis",
+        "Kategori",
+        "Keterangan",
+        "Warga",
+        "Kegiatan",
+        "Metode",
+        "Kas Masuk (Rp)",
+        "Kas Keluar (Rp)",
+      ],
+      ...list.map((tx, idx) => [
+        idx + 1,
+        tx.date.slice(0, 10),
+        tx.reference_no || "-",
+        tx.type === "masuk" ? "Masuk" : "Keluar",
+        tx.category,
+        tx.description,
+        tx.resident_name ? `${tx.resident_name} (${tx.resident_block ?? ""})` : "-",
+        tx.event_title || "-",
+        tx.payment_method.toUpperCase(),
+        tx.type === "masuk" ? tx.amount : 0,
+        tx.type === "keluar" ? tx.amount : 0,
+      ]),
+      [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "TOTAL",
+        "",
+        "",
+        "",
+        list.reduce((s, t) => s + (t.type === "masuk" ? t.amount : 0), 0),
+        list.reduce((s, t) => s + (t.type === "keluar" ? t.amount : 0), 0),
+      ],
+    ];
+
+    const txCols = [
+      { wch: 5 },
+      { wch: 12 },
+      { wch: 18 },
+      { wch: 10 },
+      { wch: 22 },
+      { wch: 42 },
+      { wch: 24 },
+      { wch: 22 },
+      { wch: 10 },
+      { wch: 16 },
+      { wch: 16 },
+    ];
+
+    // Sheet 2: Semua Transaksi
+    const wsAll = XLSX.utils.aoa_to_sheet(buildTxRows(transactions));
+    wsAll["!cols"] = txCols;
+    XLSX.utils.book_append_sheet(wb, wsAll, "Semua Transaksi");
+
+    // Sheet 3: Kas Masuk
+    const incomeList = transactions.filter((t) => t.type === "masuk");
+    if (incomeList.length > 0) {
+      const wsIn = XLSX.utils.aoa_to_sheet(buildTxRows(incomeList));
+      wsIn["!cols"] = txCols;
+      XLSX.utils.book_append_sheet(wb, wsIn, "Kas Masuk");
+    }
+
+    // Sheet 4: Kas Keluar
+    const expenseList = transactions.filter((t) => t.type === "keluar");
+    if (expenseList.length > 0) {
+      const wsOut = XLSX.utils.aoa_to_sheet(buildTxRows(expenseList));
+      wsOut["!cols"] = txCols;
+      XLSX.utils.book_append_sheet(wb, wsOut, "Kas Keluar");
+    }
+
+    XLSX.writeFile(wb, `${getExportSlug()}.xlsx`);
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -214,29 +392,49 @@ export default function TransaksiPage() {
           </p>
         </div>
 
-        {canManage ? (
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => openCreateModal("masuk")}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-emerald-700 transition cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              Catat Pemasukan
-            </button>
-            <button
-              onClick={() => openCreateModal("keluar")}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-rose-700 transition cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              Catat Pengeluaran
-            </button>
-          </div>
-        ) : (
-          <span className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 self-start">
-            <Eye className="h-3.5 w-3.5" />
-            Mode Lihat Saja (Warga)
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleExportExcel}
+            disabled={transactions.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm font-semibold text-emerald-700 hover:bg-emerald-100 transition disabled:opacity-50 cursor-pointer"
+            title="Download Excel (.xlsx) berisi Ringkasan, Semua Transaksi, Kas Masuk, dan Kas Keluar"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Export Excel
+          </button>
+          <button
+            onClick={handleExportCSV}
+            disabled={transactions.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition disabled:opacity-50 cursor-pointer"
+            title="Download CSV (.csv)"
+          >
+            <Download className="h-4 w-4" />
+            CSV
+          </button>
+          {canManage ? (
+            <>
+              <button
+                onClick={() => openCreateModal("masuk")}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-emerald-700 transition cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                Catat Pemasukan
+              </button>
+              <button
+                onClick={() => openCreateModal("keluar")}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-rose-700 transition cursor-pointer"
+              >
+                <Plus className="h-4 w-4" />
+                Catat Pengeluaran
+              </button>
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600">
+              <Eye className="h-3.5 w-3.5" />
+              Mode Lihat Saja
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Summary Strip */}
